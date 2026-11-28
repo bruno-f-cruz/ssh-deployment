@@ -177,6 +177,54 @@ public class DeployClabeDaemonStepTests
         Assert.Throws<InvalidOperationException>(() => new DeployClabeDaemonStep { Version = "0.18.0", CliVersion = "cf17fa8" }.BuildCommands());
     }
 
+    private const string Wheel = $"https://github.com/AllenNeuralDynamics/clabe/releases/download/builds/aind_clabe-0.18.0rc8%2Bg{Sha}-py3-none-any.whl";
+
+    [Fact]
+    public void A_build_whose_wheel_is_known_is_installed_from_it_without_asking_GitHub_on_the_rig()
+    {
+        var start = new DeployClabeDaemonStep { Version = "cf17fa8", CliVersion = "cf17fa8", Installer = "cf17fa8" }.BuildCommands(Wheel);
+        Assert.Equal($"& $install -Package 'aind-clabe[frontend,otel] @ {Wheel}' -CliPackage 'aind-clabe[frontend,otel] @ {Wheel}' -Force:$false", start[^1]);
+        Assert.DoesNotContain("-Commit", start[^1]);
+
+        var stop = new DeployClabeDaemonStep { StopOnly = true, CliVersion = "cf17fa8", Installer = "cf17fa8" }.BuildCommands(Wheel);
+        Assert.Equal($"& $install -StopDaemon -CliPackage 'aind-clabe[frontend,otel] @ {Wheel}' -Force:$false", stop[^1]);
+    }
+
+    [Fact]
+    public async Task The_check_returns_the_build_with_its_wheel()
+    {
+        var json = WithBuilds.Replace($"\"aind_clabe-0.18.0rc8+g{Sha}-py3-none-any.whl\", ", $"\"aind_clabe-0.18.0rc8+g{Sha}-py3-none-any.whl\", \"browser_download_url\": \"{Wheel}\", ");
+        var build = await new DeployClabeDaemonStep { Version = "cf17fa8" }.CheckVersionAsync(Releases(json));
+        Assert.Equal(Wheel, build?.Url);
+        Assert.Null(await new DeployClabeDaemonStep { Version = "0.18.0" }.CheckVersionAsync(Releases(json)));
+    }
+
+    [Fact]
+    public void The_otel_endpoint_is_saved_only_when_the_daemon_runs_no_session_unless_forced()
+    {
+        var commands = new DeployClabeDaemonStep { Version = "0.18.0", OtelEndpoint = "http://localhost:4317" }.BuildCommands();
+        var save = "[Environment]::SetEnvironmentVariable('DAEMON_CLABE_OTEL_ENDPOINT', 'http://localhost:4317', 'User')";
+        Assert.Contains(commands, c => c.Contains("/api/daemon/info") && c.Contains("24070") is false && c.Contains("$port"));
+        Assert.Contains(commands, c => c.StartsWith("if (-not ($daemon -and $daemon.status -in @('busy', 'leased')))") && c.Contains(save));
+        Assert.True(Array.FindIndex(commands, c => c.Contains(save)) < Array.FindIndex(commands, c => c.StartsWith("& $install")));
+        Assert.DoesNotContain(commands, c => c.Contains('"'));
+
+        var forced = new DeployClabeDaemonStep { Version = "0.18.0", OtelEndpoint = "http://localhost:4317", Force = true }.BuildCommands();
+        Assert.Contains(save, forced);
+        Assert.DoesNotContain(forced, c => c.Contains("/api/daemon/info"));
+
+        Assert.DoesNotContain(new DeployClabeDaemonStep { StopOnly = true, OtelEndpoint = "x" }.BuildCommands(), c => c.Contains("OTEL"));
+        Assert.DoesNotContain(new DeployClabeDaemonStep { Version = "0.18.0" }.BuildCommands(), c => c.Contains("OTEL"));
+    }
+
+    [Fact]
+    public async Task Pinned_versions_offer_releases_and_builds_but_never_lock_or_latest()
+    {
+        var options = await new ClabeVersionOptions(Releases(WithBuilds)) { Pinned = true }.GetOptionsAsync();
+        Assert.Equal(["0.19.0rc1", "0.18.0", "cf17fa8", "0123456"], options.Select(o => o.Value));
+        Assert.True(OptionSourceRegistry.Default.TryGet("clabe.pinned", out _));
+    }
+
     [Theory]
     [InlineData("cf17fa8", true)]
     [InlineData(Sha, true)]

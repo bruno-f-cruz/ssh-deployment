@@ -7,9 +7,11 @@ namespace Shush.Recipe.Options;
 /// <summary>
 /// A clabe release that has builds: a GitHub release of AllenNeuralDynamics/clabe with its wheel attached. Or, with a
 /// <see cref="Commit"/>, a build of a commit of clabe's main branch: <see cref="Version"/> is then its short commit, the
-/// value the daemon is deployed with (the installer's <c>-Commit</c>), and <see cref="Tag"/> the release it follows.
+/// value it is chosen by, <see cref="Tag"/> the release it follows, and <see cref="Url"/> its wheel, which the rig installs
+/// (so the rig never asks GitHub's API which wheel a commit is).
 /// </summary>
-public sealed record ClabeRelease(string Tag, string Version, bool Prerelease, DateTimeOffset? PublishedAt, string? Commit = null)
+public sealed record ClabeRelease(
+    string Tag, string Version, bool Prerelease, DateTimeOffset? PublishedAt, string? Commit = null, string? Url = null)
 {
     public bool IsBuild => Commit is not null;
 }
@@ -141,9 +143,18 @@ public sealed class ClabeReleases(HttpClient http)
             DateTimeOffset? created = asset.TryGetProperty("created_at", out var c) && c.ValueKind == JsonValueKind.String
                 ? c.GetDateTimeOffset()
                 : null;
-            yield return new ClabeRelease(match.Groups["version"].Value, commit[..7], true, created, commit);
+            var url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
+            yield return new ClabeRelease(match.Groups["version"].Value, commit[..7], true, created, commit, url);
         }
     }
+
+    /// <summary>
+    /// The build of <paramref name="commit"/>: from the cached list, else from one just read from GitHub. <c>null</c>
+    /// when there is none, or GitHub cannot be read.
+    /// </summary>
+    public async Task<ClabeRelease?> FindBuildAsync(string commit, CancellationToken cancellationToken = default) =>
+        FindBuild(await GetAsync(cancellationToken), commit)
+        ?? (await GetFreshAsync(cancellationToken) is { } fresh ? FindBuild(fresh, commit) : null);
 
     /// <summary>The build of <paramref name="commit"/> in <paramref name="releases"/>, matched by prefix, if exactly one.</summary>
     public static ClabeRelease? FindBuild(IEnumerable<ClabeRelease> releases, string commit)
@@ -203,22 +214,32 @@ public sealed class ClabeReleases(HttpClient http)
 
 /// <summary>
 /// <c>clabe.versions</c>: what the daemon can run — <c>lock</c>, <c>latest</c>, each release with builds, then the most
-/// recent builds of main (by commit).
+/// recent builds of main (by commit). <c>clabe.pinned</c> (<see cref="Pinned"/>): only the releases and builds, for a
+/// recipe with no repository to lock and that must not follow whatever is newest.
 /// </summary>
 public sealed class ClabeVersionOptions(ClabeReleases releases) : IOptionSource
 {
     /// <summary>How many builds of main are offered (the newest).</summary>
     public int Builds { get; init; } = 15;
 
-    public string Name => "clabe.versions";
+    /// <summary>Offer only releases and builds: no <c>lock</c>, no <c>latest</c>.</summary>
+    public bool Pinned { get; init; }
+
+    public string Name => Pinned ? "clabe.pinned" : "clabe.versions";
 
     public async Task<IReadOnlyList<InputOption>> GetOptionsAsync(CancellationToken cancellationToken = default)
     {
         var found = await releases.GetAsync(cancellationToken);
+        InputOption[] moving = Pinned
+            ? []
+            :
+            [
+                new InputOption("lock", "lock — the clabe the repository's uv.lock pins (a release or a build)"),
+                new InputOption("latest", "latest — the newest release (not a pre-release)"),
+            ];
         return
         [
-            new InputOption("lock", "lock — the clabe the repository's uv.lock pins (a release or a build)"),
-            new InputOption("latest", "latest — the newest release (not a pre-release)"),
+            .. moving,
             .. found.Where(r => !r.IsBuild).Select(r => new InputOption(r.Version, Describe(r))),
             .. found.Where(r => r.IsBuild).Take(Builds).Select(r => new InputOption(r.Version, Describe(r))),
         ];

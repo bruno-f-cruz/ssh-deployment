@@ -1,0 +1,34 @@
+name: ClabeDaemon
+params:
+  clabeVersion:
+    type: String
+    label: clabe version
+    help: The clabe the PC's daemon and clabe command run. A release (e.g. 0.18.0rc8) or a commit of clabe's main branch (its build, e.g. cf17fa8).
+    default: 0.18.0rc8
+    optionsFrom: clabe.pinned
+  hubs:
+    type: String
+    label: Hubs
+    help: The clabe hubs the daemon enrolls with, ';'-separated; "none" for no hub.
+    default: http://aind-behavior.corp.alleninstitute.org/clabe/
+  force:
+    type: Boolean
+    label: Interrupt a session
+    help: Deploy even while the PC runs an experiment (or serves one as a second PC); the session is interrupted. Off, such a PC fails with that reason and nothing is changed.
+    default: 'false'
+vars:
+  # The PC's OpenTelemetry collector, where the daemon sends its own logs.
+  otelEndpoint: http://localhost:4317
+# Installs (or updates, or rolls back) only the clabe daemon and the clabe command: uv if needed, the daemon's scheduled
+# task, enrolled with the hub, started. No experiment. Runs as the SSH user, who must be the user logged on to the PC:
+# the daemon runs in their session, and it only starts while they are logged on.
+steps:
+- type: DeployClabeDaemon
+  name: Deploy the clabe daemon
+  with:
+    version: ${params.clabeVersion}
+    cliVersion: ${params.clabeVersion}
+    installer: cf17fa8
+    hubs: ${params.hubs}
+    force: ${params.force}
+    otelEndpoint: ${vars.otelEndpoint}

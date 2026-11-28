@@ -7,6 +7,7 @@ public enum PropertyEditorKind
     Text,
     Dropdown,
     Collection,
+    Boolean,
 }
 
 /// <summary>A single editable recipe parameter, projected from a <see cref="ParamDecl"/> for the UI.</summary>
@@ -28,8 +29,9 @@ public sealed class RecipeField
     /// <summary>Set once per deployment, then read-only on the deploy screen.</summary>
     public bool Fixed { get; init; }
 
-    /// <summary>A param with no declared default is required — the operator must supply a value.</summary>
-    public bool Required => Default is null;
+    /// <summary>A param with no declared default is required — the operator must supply a value. A boolean never is
+    /// (unset is false).</summary>
+    public bool Required => Default is null && Kind != PropertyEditorKind.Boolean;
 }
 
 /// <summary>
@@ -48,6 +50,7 @@ public static partial class RecipeFormBinder
                 {
                     ParamType.Dropdown => PropertyEditorKind.Dropdown,
                     ParamType.Collection => PropertyEditorKind.Collection,
+                    ParamType.Boolean => PropertyEditorKind.Boolean,
                     _ => PropertyEditorKind.Text,
                 },
                 Default = kv.Value.Default,

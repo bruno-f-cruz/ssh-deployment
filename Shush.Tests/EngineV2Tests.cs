@@ -324,3 +324,59 @@ public class GitRefOptionsTests
     public void Recognises_github_repositories(string name, bool recognised) =>
         Assert.Equal(recognised, GitRefOptions.TryCreate(name, new HttpClient()) is not null);
 }
+
+public class ClabeDaemonRecipeTests
+{
+    private static RecipeDocument Load() =>
+        YamlRecipeSerializer.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Recipes", "ClabeDaemon.yml")));
+
+    private static MachinePreview Preview(Dictionary<string, string> values) =>
+        PlanPreview.For("FRG.4-A", new SerializedRecipe(Load(), new StepRegistry(typeof(IRecipeStep).Assembly), FunctionLibrary.Default, values), MachineRunSettings.Empty);
+
+    [Fact]
+    public void Defaults_deploy_a_pinned_release_enrolled_with_our_hub_without_interrupting_a_session()
+    {
+        var preview = Preview([]);
+        Assert.Null(preview.Error);
+        var step = Assert.Single(preview.Steps, s => s.Name == "Deploy the clabe daemon");
+        string Input(string name) => step.Inputs.Single(i => i.Key == name).Value;
+
+        Assert.Equal("0.18.0rc8", Input("version"));
+        Assert.Equal(Input("version"), Input("cliVersion"));
+        Assert.Equal("http://aind-behavior.corp.alleninstitute.org/clabe/", Input("hubs"));
+        Assert.Equal("false", Input("force"), ignoreCase: true);
+        Assert.Equal("http://localhost:4317", Input("otelEndpoint"));
+    }
+
+    [Fact]
+    public void Force_is_a_yes_no_field_and_the_version_offers_only_releases_and_builds()
+    {
+        var fields = RecipeFormBinder.GetFields(Load());
+        var force = fields.Single(f => f.Name == "force");
+        Assert.Equal(PropertyEditorKind.Boolean, force.Kind);
+        Assert.False(force.Required);
+        Assert.Equal("clabe.pinned", fields.Single(f => f.Name == "clabeVersion").OptionsFrom);
+        Assert.Equal("true", Preview(new() { ["force"] = "true" }).Steps.Single(s => s.Name == "Deploy the clabe daemon").Inputs.Single(i => i.Key == "force").Value, ignoreCase: true);
+    }
+
+    [Fact]
+    public void A_boolean_param_round_trips_and_is_false_when_unset()
+    {
+        const string yaml = """
+            name: B
+            params:
+              force:
+                type: Boolean
+            steps:
+              - type: DeployClabeDaemon
+                with:
+                  version: 0.18.0
+                  force: ${params.force}
+            """;
+        var document = YamlRecipeSerializer.Deserialize(YamlRecipeSerializer.Serialize(YamlRecipeSerializer.Deserialize(yaml)));
+        Assert.Equal(ParamType.Boolean, document.Params["force"].Type);
+        var preview = PlanPreview.For("M", new SerializedRecipe(document, new StepRegistry(typeof(IRecipeStep).Assembly), FunctionLibrary.Default, new Dictionary<string, string>()), MachineRunSettings.Empty);
+        Assert.Null(preview.Error);
+        Assert.Equal("false", preview.Steps.Single(s => s.Name != RecipeRunner.EnvironmentStepName).Inputs.Single(i => i.Key == "force").Value, ignoreCase: true);
+    }
+}

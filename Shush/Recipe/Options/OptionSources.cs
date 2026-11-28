@@ -25,7 +25,11 @@ public sealed class OptionSourceRegistry
 
     /// <summary>The built-in sources.</summary>
     public static OptionSourceRegistry Default { get; } =
-        new([new ClabeVersionOptions(ClabeReleases.Shared), new ClabeInstallerOptions(ClabeReleases.Shared)]);
+        new([
+            new ClabeVersionOptions(ClabeReleases.Shared),
+            new ClabeVersionOptions(ClabeReleases.Shared) { Pinned = true },
+            new ClabeInstallerOptions(ClabeReleases.Shared),
+        ]);
 
     public IReadOnlyCollection<string> Names => _sources.Keys;
 

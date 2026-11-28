@@ -54,6 +54,7 @@
                             <option value="@ParamType.String">Text</option>
                             <option value="@ParamType.Dropdown">Dropdown</option>
                             <option value="@ParamType.Collection">List</option>
+                            <option value="@ParamType.Boolean">Yes / no</option>
                         </select>
                     </div>
                     <div class="field">
@@ -147,6 +148,7 @@
     {
         ParamType.Dropdown => "Dropdown",
         ParamType.Collection => "List",
+        ParamType.Boolean => "Yes / no",
         _ => "Text",
     };
 
@@ -188,6 +190,8 @@
             decl.Options = null;
         if (type != ParamType.String)
             decl.OptionsFrom = null;
+        if (type == ParamType.Boolean && decl.Default is not ("true" or "false"))
+            decl.Default = "false";
         return OnChanged.InvokeAsync();
     }
 
