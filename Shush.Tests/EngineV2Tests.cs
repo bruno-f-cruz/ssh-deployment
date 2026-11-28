@@ -341,7 +341,7 @@ public class ClabeDaemonRecipeTests
         var step = Assert.Single(preview.Steps, s => s.Name == "Deploy the clabe daemon");
         string Input(string name) => step.Inputs.Single(i => i.Key == name).Value;
 
-        Assert.Equal("0.18.0rc8", Input("version"));
+        Assert.Equal("0.18.0rc9", Input("version"));
         Assert.Equal(Input("version"), Input("cliVersion"));
         Assert.Equal("http://aind-behavior.corp.alleninstitute.org/clabe/", Input("hubs"));
         Assert.Equal("false", Input("force"), ignoreCase: true);

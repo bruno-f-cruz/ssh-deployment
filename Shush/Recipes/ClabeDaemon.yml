@@ -4,7 +4,7 @@ params:
     type: String
     label: clabe version
     help: The clabe the PC's daemon and clabe command run. A release (e.g. 0.18.0rc8) or a commit of clabe's main branch (its build, e.g. cf17fa8).
-    default: 0.18.0rc8
+    default: 0.18.0rc9
     optionsFrom: clabe.pinned
   hubs:
     type: String
@@ -28,7 +28,7 @@ steps:
   with:
     version: ${params.clabeVersion}
     cliVersion: ${params.clabeVersion}
-    installer: cf17fa8
+    installer: v0.18.0rc9
     hubs: ${params.hubs}
     force: ${params.force}
     otelEndpoint: ${vars.otelEndpoint}
