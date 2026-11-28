@@ -45,6 +45,8 @@ public sealed class SerializedRecipe : IRecipe
                 value = supplied;
             else if (decl.Default is not null)
                 value = decl.Default;
+            else if (decl.Type == ParamType.Boolean)
+                value = "false";
             else
                 throw new RecipeValidationException($"Parameter '{name}' is required but no value was provided.");
 

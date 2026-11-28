@@ -10,7 +10,7 @@ by `RecipeRunner`. This replaces the old C#-class recipes.
 name: VrForagingDev          # unique recipe name (used for selection + state)
 params:                      # user-editable values, surfaced as form fields
   tag:
-    type: string             # string | dropdown | collection
+    type: string             # string | dropdown | collection | boolean (a checkbox: true or false, false when unset)
     label: Git Tag           # optional; defaults to a humanized name. Keep it short: it is one line
     help: The tag to deploy.  # optional; shown under the field — the place for a longer explanation
     default: v1.2.0rc1
@@ -140,7 +140,7 @@ with:
 | `DeleteDirectory` | `path`* | — |
 | `SetEnvironmentVariable` | `name`*, `value`*, `scope`, `secret` (bool) | — |
 | `Reboot` | `delaySeconds` (default 5) | — |
-| `DeployClabeDaemon` | `version` (default `latest`), `lockRepository`, `hubs`, `force` (bool), `stopOnly` (bool), `installer` (default `main`) | — |
+| `DeployClabeDaemon` | `version` (default `latest`), `cliVersion`, `lockRepository`, `hubs`, `force` (bool), `stopOnly` (bool), `installer` (default `main`), `otelEndpoint` | — |
 
 The catalog is populated by reflection over `[Step]`-annotated `IRecipeStep` types
 (`StepRegistry`), so adding a step type is: implement `IRecipeStep`, annotate it with
@@ -149,22 +149,27 @@ palette and tooltips automatically.
 
 ### `DeployClabeDaemon` (deploy clabe-daemon)
 
-Runs [clabe's installer](https://github.com/AllenNeuralDynamics/clabe/blob/main/docs/articles/deployment.md) on the
+Runs [clabe's installer](https://github.com/AllenNeuralDynamics/clabe/blob/main/docs/reference/daemon.md#installer) on the
 rig: installs uv and the `clabe` command if needed, then `clabe daemon deploy`. The requested release installs next to
 the one running, then the daemon switches to it and starts; when it already runs that release with these hubs, the
 step changes nothing. Refused while the daemon runs a session, unless `force`. Run it as the rig's logged-on user.
 
 | Input | Meaning |
 |-------|---------|
-| `version` | A clabe release (e.g. `0.19.0`); `lock`: the release `lockRepository`'s `uv.lock` pins; `latest` or empty: the newest release. Suggestions: the releases with builds |
+| `version` | A clabe release (e.g. `0.19.0`), or a commit of clabe's main branch (its build, e.g. `cf17fa8`); `lock`: the clabe `lockRepository`'s `uv.lock` pins; `latest` or empty: the newest release. Suggestions: the releases with builds, then the recent builds |
+| `cliVersion` | The `clabe` command's version, as `version` (a build must be the same commit as `version`). Empty, `lock` or `latest`: the installer's default |
 | `lockRepository` | The repository `lock` follows, e.g. `${clone.clonedPath}` |
 | `hubs` | Hubs to enroll with, `;`-separated; `none`: no hub; empty: unchanged |
 | `force` | Interrupt a running session |
 | `stopOnly` | Only stop the daemon (before rebuilding an experiment's environment); a later `DeployClabeDaemon` starts it |
-| `installer` | The installer's version: a release tag (e.g. `v0.19.0`) or `main`. Suggestions: the tags whose installer deploys |
+| `installer` | The installer's version: a release tag (e.g. `v0.19.0`), a commit, or `main`. Builds need an installer from clabe `cf17fa8` on |
+| `otelEndpoint` | Saved as the user's `DAEMON_CLABE_OTEL_ENDPOINT` (where the daemon sends its logs), unless the daemon runs a session and `force` is off; empty: unchanged |
 
-A release without builds (no wheel attached to its GitHub release, so not on PyPI) is refused before the rig is touched.
-If GitHub cannot be reached, the step goes on and the rig's install reports a missing release.
+A release without builds (no wheel attached to its GitHub release, so not on PyPI), or a commit without a build, is
+refused before the rig is touched. If GitHub cannot be reached, the step goes on and the rig's install reports it.
+
+A build is installed from its wheel's URL, which Shush reads from clabe's `builds` release: the rig itself never asks
+GitHub's API. When Shush cannot read it, the installer looks the commit up instead (`-Commit`).
 
 ```yaml
 - type: DeployClabeDaemon      # first: stop the daemon so no session starts mid-deploy
@@ -185,7 +190,8 @@ source. The web editor then suggests that source's values as you type; any other
 
 | Source | Values |
 |--------|--------|
-| `clabe.versions` | `lock`, `latest`, then each clabe release with builds (a wheel attached to its GitHub release), newest first |
+| `clabe.versions` | `lock`, `latest`, each clabe release with builds (a wheel attached to its GitHub release), newest first, then the 15 newest builds of main by commit |
+| `clabe.pinned` | The same without `lock` and `latest`: for a recipe with no repository to lock that must not follow the newest release |
 | `clabe.installers` | `main`, then the recent clabe release tags whose installer deploys the daemon |
 | `git.refs(https://github.com/owner/repo)` | the repository's tags, then its branches |
 

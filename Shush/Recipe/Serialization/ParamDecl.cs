@@ -2,7 +2,8 @@ using YamlDotNet.Serialization;
 
 namespace Shush.Recipe.Serialization;
 
-public enum ParamType { String, Dropdown, Collection }
+/// <summary>A param's kind. <see cref="Boolean"/> is <c>true</c> or <c>false</c> (<c>false</c> when unset).</summary>
+public enum ParamType { String, Dropdown, Collection, Boolean }
 
 public sealed class ParamDecl
 {

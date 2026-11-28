@@ -33,18 +33,38 @@ public class DeployClabeDaemonStep : IRecipeStep
     [Input(OptionsFrom = "clabe.versions", Description = "The clabe the `clabe` command is installed at: a release, e.g. 0.19.0, or a commit (its build). Empty, \"lock\" or \"latest\": the installer's default (the build -Lock or -Commit names, else the newest release).")]
     public string? CliVersion { get; init; }
 
+    [Input(Description = "The OpenTelemetry collector the daemon sends its logs to, e.g. http://localhost:4317: saved as the user's DAEMON_CLABE_OTEL_ENDPOINT (unless the daemon runs a session and force is off). Empty: left as it is.")]
+    public string? OtelEndpoint { get; init; }
+
     /// <summary>The extras the `clabe` command is installed with (the installer's own default).</summary>
     public const string CliExtras = "frontend,otel";
 
+    /// <summary>The extras the daemon is installed with (the installer's own default).</summary>
+    public const string DaemonExtras = "frontend,otel";
+
+    /// <summary>The daemon's port when DAEMON_CLABE_PORT is not set (clabe's default).</summary>
+    public const int DaemonPort = 24070;
+
     public async Task ExecuteAsync(MachineContext context, CancellationToken cancellationToken = default)
     {
-        await CheckVersionAsync(ClabeReleases.Shared, cancellationToken);
-        await context.RunCommandsAsync(BuildCommands(), cancellationToken);
+        var build = await CheckVersionAsync(ClabeReleases.Shared, cancellationToken);
+        if (build is null && Commit() is { } commit)
+            build = await ClabeReleases.Shared.FindBuildAsync(commit, cancellationToken);
+        await context.RunCommandsAsync(BuildCommands(build?.Url), cancellationToken);
     }
 
-    /// <summary>The PowerShell run on the rig: clabe's installer at <see cref="Installer"/>, with this step's options.</summary>
-    public string[] BuildCommands()
+    /// <summary>The commit this step deploys (as version, or as cliVersion), if it deploys a build.</summary>
+    private string? Commit() =>
+        new[] { Version, CliVersion }.Select(v => (v ?? "").Trim()).FirstOrDefault(ClabeReleases.IsCommit)?.ToLowerInvariant();
+
+    /// <summary>
+    /// The PowerShell run on the rig: clabe's installer at <see cref="Installer"/>, with this step's options. A build
+    /// (a commit) is installed from <paramref name="buildUrl"/>, its wheel, when known: the rig then never asks GitHub's
+    /// API which wheel the commit is (60 requests an hour per address); else the installer looks it up (-Commit).
+    /// </summary>
+    public string[] BuildCommands(string? buildUrl = null)
     {
+        var wheel = string.IsNullOrWhiteSpace(buildUrl) ? null : buildUrl.Trim();
         var arguments = new List<string>();
         if (StopOnly)
         {
@@ -61,7 +81,9 @@ public class DeployClabeDaemonStep : IRecipeStep
             }
             else if (ClabeReleases.IsCommit(version))
             {
-                arguments.Add($"-Commit {Quote(version.ToLowerInvariant())}");
+                arguments.Add(wheel is null
+                    ? $"-Commit {Quote(version.ToLowerInvariant())}"
+                    : $"-Package {Quote($"aind-clabe[{DaemonExtras}] @ {wheel}")}");
             }
             else if (version.Length > 0 && !version.Equals("latest", StringComparison.OrdinalIgnoreCase))
             {
@@ -73,12 +95,14 @@ public class DeployClabeDaemonStep : IRecipeStep
         var cli = (CliVersion ?? "").Trim();
         if (ClabeReleases.IsCommit(cli))
         {
-            // The installer installs a build as the `clabe` command from -Commit (a build has no PyPI version to pin).
-            var commit = $"-Commit {Quote(cli.ToLowerInvariant())}";
-            if (StopOnly)
-                arguments.Add(commit);
-            else if (!arguments.Contains(commit))
-                throw new InvalidOperationException($"cliVersion {cli} is a build: version must be the same commit (the installer installs one build for both).");
+            // A build has no PyPI version to pin: the command is installed from its wheel, or (unknown) from -Commit.
+            var version = (Version ?? "").Trim();
+            if (!StopOnly && !version.Equals(cli, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"cliVersion {cli} is a build: version must be the same commit (one build for both).");
+            if (wheel is not null)
+                arguments.Add($"-CliPackage {Quote($"aind-clabe[{CliExtras}] @ {wheel}")}");
+            else if (StopOnly)
+                arguments.Add($"-Commit {Quote(cli.ToLowerInvariant())}");
         }
         else
         {
@@ -92,8 +116,29 @@ public class DeployClabeDaemonStep : IRecipeStep
         return
         [
             "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'",
+            .. OtelCommands(),
             $"$install = [scriptblock]::Create((Invoke-RestMethod -UseBasicParsing {Quote(ClabeReleases.InstallerUrl(installer))}))",
             $"& $install {string.Join(' ', arguments)}",
+        ];
+    }
+
+    /// <summary>
+    /// Saves <see cref="OtelEndpoint"/> as the user's DAEMON_CLABE_OTEL_ENDPOINT, read by the daemon when it starts. Not
+    /// while the daemon runs a session (busy or leased) unless <see cref="Force"/>: the installer refuses then, and a
+    /// refused deploy changes nothing. Nothing when stopping only, or no endpoint is given.
+    /// </summary>
+    private string[] OtelCommands()
+    {
+        if (StopOnly || string.IsNullOrWhiteSpace(OtelEndpoint))
+            return [];
+        var save = $"[Environment]::SetEnvironmentVariable('DAEMON_CLABE_OTEL_ENDPOINT', {Quote(OtelEndpoint.Trim())}, 'User')";
+        if (Force)
+            return [save];
+        return
+        [
+            $"$port = if ($env:DAEMON_CLABE_PORT) {{ $env:DAEMON_CLABE_PORT }} else {{ {DaemonPort} }}",
+            "$daemon = try { Invoke-RestMethod -UseBasicParsing -TimeoutSec 3 ('http://127.0.0.1:' + $port + '/api/daemon/info') } catch { $null }",
+            $"if (-not ($daemon -and $daemon.status -in @('busy', 'leased'))) {{ {save} }}",
         ];
     }
 
@@ -102,36 +147,39 @@ public class DeployClabeDaemonStep : IRecipeStep
     /// typed by hand is never refused on stale or missing data: a release published minutes ago, or GitHub unreachable
     /// or rate-limited, lets the deploy go on, and the rig's install then says whether the release exists.
     /// </summary>
-    public async Task CheckVersionAsync(ClabeReleases releases, CancellationToken cancellationToken = default)
+    /// <returns>The build, when the version is a commit that has one.</returns>
+    public async Task<ClabeRelease?> CheckVersionAsync(ClabeReleases releases, CancellationToken cancellationToken = default)
     {
         var version = (Version ?? "").Trim().TrimStart('v', 'V');
         if (StopOnly || version.Length == 0
             || version.Equals("lock", StringComparison.OrdinalIgnoreCase)
             || version.Equals("latest", StringComparison.OrdinalIgnoreCase))
-            return;
+            return null;
         if (ClabeReleases.IsCommit(version))
-        {
-            await CheckBuildAsync(releases, version, cancellationToken);
-            return;
-        }
+            return await CheckBuildAsync(releases, version, cancellationToken);
         if ((await releases.GetAsync(cancellationToken)).Any(r => r.Version.Equals(version, StringComparison.OrdinalIgnoreCase)))
-            return; // known: no need to ask GitHub again
+            return null; // known: no need to ask GitHub again
         var known = await releases.GetFreshAsync(cancellationToken);
         if (known is null || known.Count == 0 || known.Any(r => r.Version.Equals(version, StringComparison.OrdinalIgnoreCase)))
-            return;
+            return null;
         var recent = string.Join(", ", known.Take(5).Select(r => r.Version));
         throw new InvalidOperationException(
             $"clabe {version} is not a release with builds (https://github.com/{ClabeReleases.Repository}/releases). Recent ones: {recent}.");
     }
 
-    /// <summary>Refuses a commit with no build, on a list just read from GitHub only (as for releases).</summary>
-    private static async Task CheckBuildAsync(ClabeReleases releases, string commit, CancellationToken cancellationToken)
+    /// <summary>
+    /// The build of a commit; refuses a commit with no build, on a list just read from GitHub only (as for releases).
+    /// <c>null</c> when GitHub cannot be read: the installer then looks the build up.
+    /// </summary>
+    private static async Task<ClabeRelease?> CheckBuildAsync(ClabeReleases releases, string commit, CancellationToken cancellationToken)
     {
-        if (ClabeReleases.FindBuild(await releases.GetAsync(cancellationToken), commit) is not null)
-            return;
+        if (ClabeReleases.FindBuild(await releases.GetAsync(cancellationToken), commit) is { } cached)
+            return cached;
         var known = await releases.GetFreshAsync(cancellationToken);
-        if (known is null || known.Count == 0 || ClabeReleases.FindBuild(known, commit) is not null)
-            return;
+        if (known is null || known.Count == 0)
+            return null;
+        if (ClabeReleases.FindBuild(known, commit) is { } fresh)
+            return fresh;
         throw new InvalidOperationException(
             $"clabe has no build of commit {commit} (one per commit pushed to main, the newest 100): https://github.com/{ClabeReleases.Repository}/releases/tag/{ClabeReleases.BuildsTag}.");
     }
